@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/hooks/useAuth";
+
 import Sidebar from "@/components/layout/Sidebar";
 import Navbar from "@/components/layout/Navbar";
-
 
 export default function DashboardLayout({
   children,
@@ -14,6 +14,8 @@ export default function DashboardLayout({
 }) {
   const { user, loading } = useAuth();
   const router = useRouter();
+
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   useEffect(() => {
     if (!loading && !user) {
@@ -24,9 +26,11 @@ export default function DashboardLayout({
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50">
-        <div className="text-center">
-          <div className="w-12 h-12 border-4 border-indigo-500/30 border-t-indigo-500 rounded-full animate-spin mx-auto mb-4" />
-          <p className="text-slate-500 text-sm">Loading...</p>
+        <div className="text-center space-y-3">
+          <div className="w-10 h-10 border-2 border-indigo-500/30 border-t-indigo-500 rounded-full animate-spin mx-auto" />
+          <p className="text-xs text-slate-400">
+            Loading SalesAI...
+          </p>
         </div>
       </div>
     );
@@ -35,11 +39,20 @@ export default function DashboardLayout({
   if (!user) return null;
 
   return (
-    <div className="min-h-screen bg-slate-50">
+    <div className="min-h-screen bg-slate-100">
       <Sidebar />
-      <Navbar />
-      <main className="ml-[260px] pt-16 min-h-screen">
-        <div className="p-6">{children}</div>
+
+      <Navbar sidebarCollapsed={sidebarCollapsed} />
+
+      <main
+        className="pt-16 min-h-screen transition-all duration-300"
+        style={{
+          marginLeft: sidebarCollapsed ? "72px" : "260px",
+        }}
+      >
+        <div className="p-6 max-w-[1400px] mx-auto">
+          {children}
+        </div>
       </main>
     </div>
   );
