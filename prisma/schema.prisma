@@ -1,0 +1,510 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ═══════════════════════════════════
+//  ENUMS
+// ═══════════════════════════════════
+
+enum Role {
+  ADMIN
+  MANAGER
+  SALES_REP
+}
+
+enum LeadSource {
+  MANUAL
+  WEBSITE
+  REFERRAL
+  SOCIAL
+  EMAIL
+  WHATSAPP
+  INDIAMART
+  ALIBABA
+  OTHER
+}
+
+enum LeadStatus {
+  NEW
+  CONTACTED
+  QUALIFIED
+  PROPOSAL
+  NEGOTIATION
+  WON
+  LOST
+}
+
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum ActivityType {
+  CALL
+  EMAIL
+  MEETING
+  FOLLOW_UP
+  NOTE
+  TASK
+}
+
+enum IntegrationType {
+  GMAIL
+  WHATSAPP
+}
+
+enum MessageChannel {
+  EMAIL
+  WHATSAPP
+}
+
+enum MessageDirection {
+  INBOUND
+  OUTBOUND
+}
+
+enum IntentType {
+  NEGOTIATION
+  INTERESTED
+  OBJECTION
+  NOT_INTERESTED
+  UNKNOWN
+}
+
+enum Category {
+  HOT
+  WARM
+  COLD
+}
+
+// ═══════════════════════════════════
+//  USER & AUTH
+// ═══════════════════════════════════
+model User {
+  id       String  @id @default(cuid())
+  name     String
+  email    String  @unique
+  password String
+  role     Role    @default(SALES_REP)
+  isActive Boolean @default(true)
+
+  // Platforms jo user ne onboarding mein select kiye
+  // ["email", "whatsapp"]
+  platforms String[] @default([])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  leads         Lead[]
+  activities    Activity[]
+  notifications Notification[]
+  integrations  Integration[]
+  deals         Deal[]
+  followUps     FollowUp[]
+
+  @@map("users")
+}
+
+// ═══════════════════════════════════
+//  LEADS
+// ═══════════════════════════════════
+// Yeh table PERMANENT store karti hai har lead ko
+// Delete nahi hoti — sirf status change hoti hai
+//
+// Analytics ke liye in fields ka use hoga:
+//   source      → konse platform se zyada leads aate hain
+//   aiScore     → lead quality trend over time
+//   category    → HOT/WARM/COLD conversion rate
+//   lastContacted → response time analysis
+//   followUpDate  → follow-up success rate
+//   value       → revenue forecasting
+// ═══════════════════════════════════
+model Lead {
+  id      String  @id @default(cuid())
+  name    String
+  email   String?
+  phone   String?
+  company String?
+  country String? // Export ke liye — kahan se hai buyer
+
+  // ── Source Tracking ───────────────────────────────
+  // Kahan se aaya lead — analytics mein use hoga
+  // "Konsa platform best hai?" → yeh field batayega
+  source LeadSource @default(MANUAL)
+
+  // ── Status / Stage ────────────────────────────────
+  // Lead ka current stage
+  // NEW → CONTACTED → QUALIFIED → PROPOSAL → NEGOTIATION → WON/LOST
+  status LeadStatus @default(NEW)
+
+  // ── Priority ──────────────────────────────────────
+  priority Priority @default(MEDIUM)
+
+  // ── Deal Value ────────────────────────────────────
+  // Expected revenue — analytics mein revenue forecast ke liye
+  value Float?
+
+  notes String?
+
+  // ── AI Intelligence Fields ────────────────────────
+  // aiScore: 0-100
+  //   0-30  = COLD → low priority
+  //   31-60 = WARM → medium priority
+  //   61-100= HOT  → turant follow karo
+  // Analytics use: score trend, quality over time
+  aiScore Int?
+
+  // AI summary — kya socha AI ne is lead ke baare mein
+  // Example: "High intent bulk buyer from UAE, price sensitive"
+  // Future use: sales rep ko quick context dena
+  aiSummary String?
+
+  // AI Category — score se auto-assign hota hai
+  // HOT  = 70+ score
+  // WARM = 40-69 score
+  // COLD = 0-39 score
+  // Analytics use: HOT leads ka conversion rate track karna
+  category Category?
+
+  // ── Contact Tracking ──────────────────────────────
+  // Platform jis par contact hua
+  // Analytics use: email vs whatsapp performance
+  platform String @default("email")
+
+  // Kab last contact kiya gaya
+  // Analytics use: response time, engagement frequency
+  lastContacted DateTime?
+
+  // Agla follow-up kab karna hai
+  // Job worker is date pe automatically follow-up bhejta hai
+  // Analytics use: follow-up success rate
+  followUpDate DateTime?
+
+  // Kitne follow-ups ho chuke hain
+  // Analytics use: average follow-ups needed to convert
+  followUpCount Int @default(0)
+
+  // ── Email Content Storage ─────────────────────────
+  // Last email jo aaya tha lead se
+  // Future use: AI context ke liye, conversation history
+  lastEmailSubject String?
+  lastEmailBody    String?
+
+  // ── Human Takeover ────────────────────────────────
+  // true = AI band, sales rep handle karega
+  // Negotiation detect hone par true hota hai
+  needsHuman Boolean @default(false)
+
+  // ── Assignment ────────────────────────────────────
+  assignedToId String?
+  assignedTo   User?   @relation(fields: [assignedToId], references: [id])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  activities Activity[]
+  emails     EmailLog[]
+  messages   Message[]
+  deals      Deal[]
+  followUps  FollowUp[]
+
+  @@map("leads")
+}
+
+// ═══════════════════════════════════
+//  MESSAGES
+// Unified — Email + WhatsApp dono
+// Har message PERMANENT store hota hai
+//
+// Analytics ke liye:
+//   direction  → inbound/outbound ratio
+//   intent     → negotiation detection rate
+//   channel    → email vs whatsapp engagement
+//   isAI       → AI vs human response ratio
+// ═══════════════════════════════════
+model Message {
+  id     String @id @default(cuid())
+  leadId String
+
+  // EMAIL ya WHATSAPP
+  channel MessageChannel
+
+  // INBOUND  = lead ne humein bheja
+  // OUTBOUND = humne lead ko bheja
+  direction MessageDirection
+
+  // Message content — permanently stored
+  // Future use: AI training, conversation analysis
+  content String
+
+  // Email subject — sirf email messages ke liye
+  subject String?
+
+  // External platform ka message ID
+  // Resend email ID ya WhatsApp message ID
+  externalId String?
+
+  // AI detected intent
+  // NEGOTIATION   → human alert trigger
+  // INTERESTED    → deal create karo
+  // OBJECTION     → AI handle karega
+  // NOT_INTERESTED→ lead cold mark karo
+  intent IntentType?
+
+  // AI ne bheja = true
+  // Human ne bheja = false
+  isAI Boolean @default(true)
+
+  createdAt DateTime @default(now())
+
+  // Relations
+  lead Lead @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@map("messages")
+}
+
+// ═══════════════════════════════════
+//  EMAIL LOGS
+// Resend ya SMTP se bheje emails
+// Alag table — detailed email tracking ke liye
+//
+// Analytics ke liye:
+//   status  → delivery rate track karna
+//   sentAt  → best time to send analysis
+// ═══════════════════════════════════
+model EmailLog {
+  id      String @id @default(cuid())
+  to      String
+  subject String
+
+  // Full email body — permanently stored
+  // Future use: template performance analysis
+  body String
+
+  // SENT | FAILED | BOUNCED | OPENED
+  status String @default("SENT")
+
+  // Kitni baar open hua (future tracking)
+  openCount Int @default(0)
+
+  leadId String
+  lead   Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  sentAt DateTime @default(now())
+
+  @@map("email_logs")
+}
+
+// ═══════════════════════════════════
+//  ACTIVITIES
+// Calls, meetings, tasks — sab log
+// ═══════════════════════════════════
+model Activity {
+  id          String       @id @default(cuid())
+  type        ActivityType
+  title       String
+  description String?
+  dueDate     DateTime?
+  completed   Boolean      @default(false)
+
+  leadId String
+  lead   Lead   @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("activities")
+}
+
+// ═══════════════════════════════════
+//  DEALS
+// Qualified leads se deal banta hai
+//
+// Analytics ke liye:
+//   value    → total revenue
+//   stage    → pipeline health
+//   closedAt → sales cycle length
+// ═══════════════════════════════════
+model Deal {
+  id String @id @default(cuid())
+
+  // "Rahul Sharma - Bulk Export ₹2,50,000"
+  title String
+
+  // Deal value — analytics mein revenue ke liye
+  value Float @default(0)
+
+  // Pipeline stage
+  // new → contacted → negotiating → won → lost
+  stage String @default("new")
+
+  notes String?
+
+  // Kab close hua — sales cycle calculate karne ke liye
+  closedAt DateTime?
+
+  // Currency — future multi-currency support
+  currency String @default("INR")
+
+  leadId String
+  lead   Lead   @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("deals")
+}
+
+// ═══════════════════════════════════
+//  FOLLOWUPS
+// Scheduled follow-up messages
+//
+// Analytics ke liye:
+//   dueAt   → follow-up timing analysis
+//   sent    → delivery success rate
+//   channel → email vs whatsapp effectiveness
+// ═══════════════════════════════════
+model FollowUp {
+  id String @id @default(cuid())
+
+  // Jo message bheja jaayega — stored permanently
+  message String
+
+  // EMAIL ya WHATSAPP
+  channel String
+
+  // Kab bhejna hai — job worker check karta hai
+  dueAt DateTime
+
+  // Bheja gaya = true | pending = false
+  sent Boolean @default(false)
+
+  // Kab actually bheja gaya
+  sentAt DateTime?
+
+  leadId String
+  lead   Lead   @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id])
+
+  createdAt DateTime @default(now())
+
+  @@map("follow_ups")
+}
+
+// ═══════════════════════════════════
+//  NOTIFICATIONS
+// Sales rep ke liye real-time alerts
+// ═══════════════════════════════════
+model Notification {
+  id      String  @id @default(cuid())
+  title   String
+  message String
+  isRead  Boolean @default(false)
+
+  // "negotiation" | "followup" | "deal_won" | "new_lead"
+  type String @default("info")
+
+  // Kis lead ke baare mein hai
+  leadId String?
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id])
+
+  createdAt DateTime @default(now())
+
+  @@map("notifications")
+}
+
+// ═══════════════════════════════════
+//  INTEGRATIONS
+// Gmail + WhatsApp connections
+// ═══════════════════════════════════
+model Integration {
+  id String @id @default(cuid())
+
+  // GMAIL | WHATSAPP
+  type IntegrationType
+
+  // Gmail email
+  email String?
+
+  // Google OAuth tokens
+  accessToken  String?
+  refreshToken String?
+  expiresAt    DateTime?
+
+  // WhatsApp config
+  waPhoneId String?
+  waToken   String?
+
+  // 🔥 FIX: remove @unique
+  userId String
+  user   User   @relation(fields: [userId], references: [id])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // 🔥 FIX: 1 user → multiple integrations (but 1 per type)
+  @@unique([userId, type])
+  @@map("integrations")
+}
+
+// ═══════════════════════════════════
+//  ANALYTICS SNAPSHOT
+// Daily analytics data store karta hai
+// Future dashboard graphs ke liye
+// ═══════════════════════════════════
+model AnalyticsSnapshot {
+  id String @id @default(cuid())
+
+  // Kis din ka snapshot hai
+  date DateTime @default(now())
+
+  // Lead counts
+  totalLeads Int @default(0)
+  hotLeads   Int @default(0)
+  warmLeads  Int @default(0)
+  coldLeads  Int @default(0)
+  newLeads   Int @default(0)
+
+  // Conversion
+  convertedLeads Int @default(0)
+  lostLeads      Int @default(0)
+
+  // Revenue
+  totalRevenue Float @default(0)
+  dealsWon     Int   @default(0)
+
+  // Messages
+  emailsSent     Int @default(0)
+  emailsReceived Int @default(0)
+  whatsappSent   Int @default(0)
+
+  // Follow-ups
+  followUpsSent Int @default(0)
+
+  // Source breakdown — JSON mein store
+  // { "INDIAMART": 10, "EMAIL": 5, "WEBSITE": 3 }
+  sourceBreakdown Json?
+
+  createdAt DateTime @default(now())
+
+  @@map("analytics_snapshots")
+}
